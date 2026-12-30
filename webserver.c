@@ -1,3 +1,12 @@
+#include <stdio.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netdb.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+#include <ctype.h>
+#include <signal.h>
 #include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
@@ -12,29 +21,51 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#include "data.h"
+
+#include <stdlib.h>
+
+// other file includes
 #include "http.h"
 #include "util.h"
+#include "data.h"
 
-#define MAX_RESOURCES 100
+#define BACKLOG 10
+#define BUFFER_CAPACITY 8192*2
+#define PATH_MAX_LENGTH 256
+#define RESOUCE_MAX_LENGTH 8192
+#define MAX_RESOURCE_AMOUNT 100
 
-// make -C build && ./build/webserver
-//printf 'GET /static/foo HTTP/1.1\r\nHost: localhost:1234\r\nConnection: close\r\n\r\n' | nc 127.0.0.1 1234
+#define SERVER_SOCKET_AMOUNT 2
 
-// * static array of 'struct tuple' elements, each {...} is element with 3 fields (path, content, length)
-struct tuple resources[MAX_RESOURCES] = {
+// https://en.wikipedia.org/wiki/C_data_types
+
+// Cmake -C build && ./build/webserver 
+// ./test/check_submission.sh praxis1
+
+//printf 'GET /index.html HTTP/1.1\r\nHost: localhost:1234\r\nConnection: close\r\n\r\n GET /index.html HTTP/1.1\r\nHost: localhost:1234\r\nConnection: close\r\n\r\n' | nc 127.0.0.1 1234
+
+// * Resource data structure -------------------------
+struct Resource {
+    int in_use;
+    char path[PATH_MAX_LENGTH];
+    char body[RESOUCE_MAX_LENGTH];
+    int body_length;
+} typedef Resource;
+
+// static Resource resources[MAX_RESOURCE_AMOUNT]; 
+
+// TODO ---- copied from reference -------------------
+struct tuple resources[MAX_RESOURCE_AMOUNT] = {
     {"/static/foo", "Foo", sizeof "Foo" - 1},
     {"/static/bar", "Bar", sizeof "Bar" - 1},
     {"/static/baz", "Baz", sizeof "Baz" - 1}
 };
 
-/**
- * Sends an HTTP reply to the client based on the received request.
- *
- * @param conn      The file descriptor of the client connection socket.
- * @param request   A pointer to the struct containing the parsed request
- * information.
- */
+// * -------------------------------------------------
+
+
+
+// TODO ---- copied from reference -------------------
 void send_reply(int conn, struct request *request) {
 
     // Create a buffer to hold the HTTP reply
@@ -49,7 +80,7 @@ void send_reply(int conn, struct request *request) {
         // Find the resource with the given URI in the 'resources' array.
         size_t resource_length;
         const char *resource =
-            get(request->uri, resources, MAX_RESOURCES, &resource_length);
+            get(request->uri, resources, MAX_RESOURCE_AMOUNT, &resource_length);
 
         if (resource) {
             size_t payload_offset =
@@ -65,7 +96,7 @@ void send_reply(int conn, struct request *request) {
         // Try to set the requested resource with the given payload in the
         // 'resources' array.
         if (set(request->uri, request->payload, request->payload_length,
-                resources, MAX_RESOURCES)) {
+                resources, MAX_RESOURCE_AMOUNT)) {
             reply = "HTTP/1.1 204 No Content\r\n\r\n";
         } else {
             reply = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n";
@@ -73,7 +104,7 @@ void send_reply(int conn, struct request *request) {
         offset = strlen(reply);
     } else if (strcmp(request->method, "DELETE") == 0) {
         // Try to delete the requested resource from the 'resources' array
-        if (delete (request->uri, resources, MAX_RESOURCES)) {
+        if (delete (request->uri, resources, MAX_RESOURCE_AMOUNT)) {
             reply = "HTTP/1.1 204 No Content\r\n\r\n";
         } else {
             reply = "HTTP/1.1 404 Not Found\r\n\r\n";
@@ -178,7 +209,7 @@ char *buffer_discard(char *buffer, size_t discard, size_t keep) {
  * false otherwise. If an error occurs while receiving data from the socket, the
  * function exits the program.
  */
-bool handle_connection(struct connection_state *state) {
+int handle_connection(struct connection_state *state) {
     // Calculate the pointer to the end of the buffer to avoid buffer overflow
     const char *buffer_end = state->buffer + HTTP_MAX_SIZE;
 
@@ -191,7 +222,7 @@ bool handle_connection(struct connection_state *state) {
         exit(EXIT_FAILURE);
     } else if (bytes_read == 0) {
         close(state->sock); // ! this was added
-        return false;
+        return 0;
     }
 
     char *window_start = state->buffer;
@@ -203,164 +234,103 @@ bool handle_connection(struct connection_state *state) {
         window_start += bytes_processed;
     }
     if (bytes_processed == -1) {
-        return false;
+        return 0;
     }
 
     state->end = buffer_discard(state->buffer, window_start - state->buffer,
                                 window_end - window_start);
-    return true;
+    return 1;
 }
+// TODO ------------------------------------------
 
-/**
- * Derives a sockaddr_in structure from the provided host and port information.
- *
- * @param host The host (IP address or hostname) to be resolved into a network
- * address.
- * @param port The port number to be converted into network byte order.
- *
- * @return A sockaddr_in structure representing the network address derived from
- * the host and port.
- */
-static struct sockaddr_in derive_sockaddr(const char *host, const char *port) {
-    struct addrinfo hints = {
-        .ai_family = AF_INET,
-    };
-    struct addrinfo *result_info;
 
-    // Resolve the host (IP address or hostname) into a list of possible
-    // addresses.
-    int returncode = getaddrinfo(host, port, &hints, &result_info);
-    if (returncode) {
-        fprintf(stderr, "Error parsing host/port");
-        exit(EXIT_FAILURE);
-    }
 
-    // Copy the sockaddr_in structure from the first address in the list
-    struct sockaddr_in result = *((struct sockaddr_in *)result_info->ai_addr);
 
-    // Free the allocated memory for the result_info
-    freeaddrinfo(result_info);
-    return result;
-}
 
-/**
- * Sets up a TCP server socket and binds it to the provided sockaddr_in address.
- *
- * @param addr The sockaddr_in structure representing the IP address and port of
- * the server.
- *
- * @return The file descriptor of the created TCP server socket.
- */
-static int setup_server_socket(struct sockaddr_in addr) {
-    const int enable = 1;
-    const int backlog = 1;
 
-    // Create a socket
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock == -1) {
-        perror("socket");
-        exit(EXIT_FAILURE);
-    }
 
-    // Avoid dead lock on connections that are dropped after poll returns but
-    // before accept is called
-    if (fcntl(sock, F_SETFL, O_NONBLOCK) == -1) {
-        perror("fcntl");
-        exit(EXIT_FAILURE);
-    }
 
-    // Set the SO_REUSEADDR socket option to allow reuse of local addresses
-    if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable)) ==
-        -1) {
-        perror("setsockopt");
-        exit(EXIT_FAILURE);
-    }
+int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_in[1] -> IP, port[2] -> port // ! MAIN
 
-    // Bind socket to the provided address
-    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) == -1) {
-        perror("bind");
-        close(sock);
-        exit(EXIT_FAILURE);
-    }
+    // basic TCP flow: getaddrinf() -> socket() -> set_socket_options -> bind() -> listen() -> poll()-Schleife für: accept() -> recv()/send() -> close()
 
-    // Start listening on the socket with maximum backlog of 1 pending
-    // connection
-    if (listen(sock, backlog)) {
-        perror("listen");
-        exit(EXIT_FAILURE);
-    }
+    if(argc != 3) {return EXIT_FAILURE;} // fail if wrong input argument count
 
-    return sock;
-}
 
-/**
- *  The program expects 3; otherwise, it returns EXIT_FAILURE.
- *
- *  Call as:
- *
- *  ./build/webserver self.ip self.port
- */
-int main(int argc, char **argv) {
-    if (argc != 3) {
-        return EXIT_FAILURE;
-    }
+    struct addrinfo *address_info;
 
-    struct sockaddr_in addr = derive_sockaddr(argv[1], argv[2]);
+    // * set up hints for getaddrinfo() ------------
+    struct addrinfo hints; 
 
-    // Set up a server socket.
-    int server_socket = setup_server_socket(addr);
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET; // IP_4 vs UP_6
+    hints.ai_socktype = SOCK_STREAM; // connection orientated or free
+    hints.ai_flags = AI_PASSIVE; 
+    // * -------------------------------------------
 
-    // Create an array of pollfd structures to monitor sockets.
-    struct pollfd sockets[2] = {
-        {.fd = server_socket, .events = POLLIN},
+    if(getaddrinfo(arguments_in[1],arguments_in[2], &hints, &address_info) != 0) { perror("GETADDRINFO"); exit(1);} // set adress_info
+    
+
+    // * set up server listening socket ------------
+    int server_tcp_socket_file_descriptor = -1;
+    if((server_tcp_socket_file_descriptor = socket(address_info->ai_family,address_info->ai_socktype,address_info->ai_protocol)) == -1) {perror("SOCKET"); exit(1);} // create socket and return file descriptor
+
+    int yes = 1;
+    if((setsockopt(server_tcp_socket_file_descriptor, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes))) == -1) {perror("SETSOCKOPT"); exit(1);} // set settings of socket (so local adresses can be reused)
+
+    if((bind(server_tcp_socket_file_descriptor, address_info->ai_addr, address_info->ai_addrlen)) == -1) {perror("BIND"); exit(1);} // bind socket to specific ip + port
+
+    if((listen(server_tcp_socket_file_descriptor, BACKLOG)) == -1) {perror("LISTEN"); exit(1);} // make socket passive listener, which gets connection-requests -> then waits for accept()
+
+    freeaddrinfo(address_info); // no longer needed as socket is set up
+
+    // * ------------------------------------------
+
+    struct pollfd sockets[SERVER_SOCKET_AMOUNT] = { // array of pollfd structs : (int fd, short events, short revents) revents = what happend
+        {.fd = server_tcp_socket_file_descriptor, .events = POLLIN},
+        {.fd = -1, .events = 0}
     };
 
-    struct connection_state state = {0};
-    while (true) {
+    struct connection_state connection_state = {0};
 
-        // Use poll() to wait for events on the monitored sockets.
-        int ready = poll(sockets, sizeof(sockets) / sizeof(sockets[0]), -1);
-        if (ready == -1) {
-            perror("poll");
-            exit(EXIT_FAILURE);
-        }
+    while(1) {
 
-        // Process events on the monitored sockets.
-        for (size_t i = 0; i < sizeof(sockets) / sizeof(sockets[0]); i += 1) {
-            // printf("test"); // ! prints this endlessly
-            if ((sockets[i].revents && POLLIN) == 0) { // ! this is changed
-                // If there are no POLLIN events on the socket, continue to the
-                // next iteration.
-                continue;
-            }
-            int s = sockets[i].fd;
+        int sockets_ready = poll(sockets,SERVER_SOCKET_AMOUNT, -1); // returns how many sockets have revents != 0 (something happend) -> so wait until something happens
+        if(sockets_ready == -1) {perror("POLL"); exit(1);}
 
-            if (s == server_socket) {
+        for(int curent_socket_id = 0; curent_socket_id < SERVER_SOCKET_AMOUNT; curent_socket_id++) { // go through all server sockets
 
-                // If the event is on the server_socket, accept a new connection
-                // from a client.
-                int connection = accept(server_socket, NULL, NULL);
-                if (connection == -1 && errno != EAGAIN &&
-                    errno != EWOULDBLOCK) {
-                    close(server_socket);
-                    perror("accept");
-                    exit(EXIT_FAILURE);
-                } else {
-                    connection_setup(&state, connection);
+            if(sockets[curent_socket_id].revents != POLLIN) { continue; } // go to next socket if nothing changed at curent socket
 
-                    // limit to one connection at a time
-                    sockets[0].events = 0;
-                    sockets[1].fd = connection;
-                    sockets[1].events = POLLIN;
+            int curent_socket_file_descriptor = sockets[curent_socket_id].fd;
+
+            if(curent_socket_file_descriptor == server_tcp_socket_file_descriptor) { // if curent socket is server socket (which takes new requests)
+
+                int conversation_socket_file_descriptor = accept(server_tcp_socket_file_descriptor, NULL, NULL);
+                if(conversation_socket_file_descriptor == -1) {
+                    close(server_tcp_socket_file_descriptor);
+                    perror("ACCEPT");
+                    exit(1);
                 }
-            } else {
-                assert(s == state.sock);
-
-                // Call the 'handle_connection' function to process the incoming
-                // data on the socket.
-                bool cont = handle_connection(&state);
                 
-                if (!cont) { // get ready for a new connection
+                // set up the connection -> change values in sockets[]
+                connection_setup(&connection_state, conversation_socket_file_descriptor);
+
+                sockets[0].events = 0;
+                sockets[1].fd = conversation_socket_file_descriptor;
+                sockets[1].events = POLLIN; // am Anfang war bei 0, also nimmt nichts an, jetzt schon
+
+
+            } else { // if other socket (so conversation socket)
+                
+                // handle the curent request
+                // look if conversaion has ended -> if so unblock the socket[0] and reset socket [1]
+
+                //state.sock == curent_socket_file_descritor should be true, as one currently ongoing conversation
+
+                int connection_terminated = handle_connection(&connection_state);
+
+                if(connection_terminated == 0) {
                     sockets[0].events = POLLIN;
                     sockets[1].fd = -1;
                     sockets[1].events = 0;
@@ -368,6 +338,4 @@ int main(int argc, char **argv) {
             }
         }
     }
-
-    return EXIT_SUCCESS;
 }
