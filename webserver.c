@@ -35,7 +35,7 @@
 #define RESOUCE_MAX_LENGTH 8192
 #define MAX_RESOURCE_AMOUNT 100
 
-#define SERVER_SOCKET_AMOUNT 2
+#define SERVER_SOCKET_AMOUNT 3
 
 // https://en.wikipedia.org/wiki/C_data_types
 
@@ -271,7 +271,7 @@ int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_i
     if(getaddrinfo(arguments_in[1],arguments_in[2], &hints, &address_info) != 0) { perror("GETADDRINFO"); exit(1);} // set adress_info
     
 
-    // * set up server listening socket ------------
+    // * set up TCP server listening socket ------------
     int server_tcp_socket_file_descriptor = -1;
     if((server_tcp_socket_file_descriptor = socket(address_info->ai_family,address_info->ai_socktype,address_info->ai_protocol)) == -1) {perror("SOCKET"); exit(1);} // create socket and return file descriptor
 
@@ -281,14 +281,27 @@ int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_i
     if((bind(server_tcp_socket_file_descriptor, address_info->ai_addr, address_info->ai_addrlen)) == -1) {perror("BIND"); exit(1);} // bind socket to specific ip + port
 
     if((listen(server_tcp_socket_file_descriptor, BACKLOG)) == -1) {perror("LISTEN"); exit(1);} // make socket passive listener, which gets connection-requests -> then waits for accept()
+    // * ----------------------------------------------
 
+    //  * set up UDP server listening socket ----------
+
+    int server_udp_socket_file_descriptor = -1;
+
+    if((server_udp_socket_file_descriptor = socket(AF_INET,SOCK_DGRAM,address_info->ai_protocol)) == -1) {perror("SOCKET"); exit(1);} // create socket and return file descriptor
+
+    if((setsockopt(server_udp_socket_file_descriptor, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes))) == -1) {perror("SETSOCKOPT"); exit(1);} // set settings of socket (so local adresses can be reused)
+
+    if((bind(server_udp_socket_file_descriptor, address_info->ai_addr, address_info->ai_addrlen)) == -1) {perror("BIND"); exit(1);} // bind socket to specific ip + port
+
+
+    // * ----------------------------------------------
     freeaddrinfo(address_info); // no longer needed as socket is set up
 
-    // * ------------------------------------------
 
     struct pollfd sockets[SERVER_SOCKET_AMOUNT] = { // array of pollfd structs : (int fd, short events, short revents) revents = what happend
-        {.fd = server_tcp_socket_file_descriptor, .events = POLLIN},
-        {.fd = -1, .events = 0}
+        {.fd = server_tcp_socket_file_descriptor, .events = POLLIN},    // TCP-listen
+        {.fd = -1, .events = 0},                                        // TCP-active
+        {.fd = server_udp_socket_file_descriptor, .events = POLLIN}     // UDP
     };
 
     struct connection_state connection_state = {0};
@@ -304,7 +317,7 @@ int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_i
 
             int curent_socket_file_descriptor = sockets[curent_socket_id].fd;
 
-            if(curent_socket_file_descriptor == server_tcp_socket_file_descriptor) { // if curent socket is server socket (which takes new requests)
+            if (curent_socket_file_descriptor == server_tcp_socket_file_descriptor) {           // * if curent socket tcp is server socket (which takes new requests)
 
                 int conversation_socket_file_descriptor = accept(server_tcp_socket_file_descriptor, NULL, NULL);
                 if(conversation_socket_file_descriptor == -1) {
@@ -321,7 +334,9 @@ int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_i
                 sockets[1].events = POLLIN; // am Anfang war bei 0, also nimmt nichts an, jetzt schon
 
 
-            } else { // if other socket (so conversation socket)
+            } else if (curent_socket_file_descriptor == server_udp_socket_file_descriptor) {    // * if curent socket is udp server socket (no connection)
+                    printf("test");
+            } else {                                                                            // * if other socket (so conversation socket)
                 
                 // handle the curent request
                 // look if conversaion has ended -> if so unblock the socket[0] and reset socket [1]
