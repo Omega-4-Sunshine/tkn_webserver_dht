@@ -39,7 +39,7 @@
 
 // https://en.wikipedia.org/wiki/C_data_types
 
-// Cmake -C build && ./build/webserver 
+// Cmake --build build && ./build/webserver 
 // ./test/check_submission.sh praxis1
 
 //printf 'GET /index.html HTTP/1.1\r\nHost: localhost:1234\r\nConnection: close\r\n\r\n GET /index.html HTTP/1.1\r\nHost: localhost:1234\r\nConnection: close\r\n\r\n' | nc 127.0.0.1 1234
@@ -252,10 +252,10 @@ int handle_connection(struct connection_state *state) {
 
 int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_in[1] -> IP, port[2] -> port // ! MAIN
 
+
+
     // basic TCP flow: getaddrinf() -> socket() -> set_socket_options -> bind() -> listen() -> poll()-Schleife für: accept() -> recv()/send() -> close()
-
-    if(argc != 3) {return EXIT_FAILURE;} // fail if wrong input argument count
-
+    if(argc != 3) {perror("WRONG_ARGUMENT_AMOUN"); exit(1);} // fail if wrong input argument count
 
     struct addrinfo *address_info;
 
@@ -287,7 +287,7 @@ int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_i
 
     int server_udp_socket_file_descriptor = -1;
 
-    if((server_udp_socket_file_descriptor = socket(AF_INET,SOCK_DGRAM,address_info->ai_protocol)) == -1) {perror("SOCKET"); exit(1);} // create socket and return file descriptor
+    if((server_udp_socket_file_descriptor = socket(AF_INET,SOCK_DGRAM,0)) == -1) {perror("SOCKET"); exit(1);} // create socket and return file descriptor
 
     if((setsockopt(server_udp_socket_file_descriptor, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes))) == -1) {perror("SETSOCKOPT"); exit(1);} // set settings of socket (so local adresses can be reused)
 
