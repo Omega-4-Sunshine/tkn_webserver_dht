@@ -18,10 +18,15 @@
 
 #define MAX_RESOURCES 100
 
+// make -C build && ./build/webserver
+//printf 'GET /static/foo HTTP/1.1\r\nHost: localhost:1234\r\nConnection: close\r\n\r\n' | nc 127.0.0.1 1234
+
+// * static array of 'struct tuple' elements, each {...} is element with 3 fields (path, content, length)
 struct tuple resources[MAX_RESOURCES] = {
     {"/static/foo", "Foo", sizeof "Foo" - 1},
     {"/static/bar", "Bar", sizeof "Bar" - 1},
-    {"/static/baz", "Baz", sizeof "Baz" - 1}};
+    {"/static/baz", "Baz", sizeof "Baz" - 1}
+};
 
 /**
  * Sends an HTTP reply to the client based on the received request.
@@ -185,6 +190,7 @@ bool handle_connection(struct connection_state *state) {
         close(state->sock);
         exit(EXIT_FAILURE);
     } else if (bytes_read == 0) {
+        close(state->sock); // ! this was added
         return false;
     }
 
@@ -321,7 +327,8 @@ int main(int argc, char **argv) {
 
         // Process events on the monitored sockets.
         for (size_t i = 0; i < sizeof(sockets) / sizeof(sockets[0]); i += 1) {
-            if (sockets[i].revents != POLLIN) {
+            // printf("test"); // ! prints this endlessly
+            if ((sockets[i].revents && POLLIN) == 0) { // ! this is changed
                 // If there are no POLLIN events on the socket, continue to the
                 // next iteration.
                 continue;
@@ -352,6 +359,7 @@ int main(int argc, char **argv) {
                 // Call the 'handle_connection' function to process the incoming
                 // data on the socket.
                 bool cont = handle_connection(&state);
+                
                 if (!cont) { // get ready for a new connection
                     sockets[0].events = POLLIN;
                     sockets[1].fd = -1;
