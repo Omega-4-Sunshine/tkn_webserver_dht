@@ -66,7 +66,7 @@ struct tuple resources[MAX_RESOURCE_AMOUNT] = {
 
 
 // TODO ---- copied from reference -------------------
-void send_reply(int conn, struct request *request) {
+void send_reply(int connection_file_descriptor, struct request *request, int connectionless, struct sockaddr_storage *peer_address, int peer_adress_length) {
 
     // Create a buffer to hold the HTTP reply
     char buffer[HTTP_MAX_SIZE];
@@ -116,10 +116,17 @@ void send_reply(int conn, struct request *request) {
     }
 
     // Send the reply back to the client
-    if (send(conn, reply, offset, 0) == -1) {
-        perror("send");
-        close(conn);
+    if(connectionless != 1) {
+        if (send(connection_file_descriptor, reply, offset, 0) == -1) {
+            perror("SENDCONNECTION");
+            close(connection_file_descriptor);
+        }
+    } else {
+        if(sendto(connection_file_descriptor, reply, strlen(reply), 0, (struct sockaddr *)peer_address, peer_adress_length) == -1) {
+            perror("SENDCONNECTIONLESS");
+        } 
     }
+    
 }
 
 /**
@@ -141,7 +148,7 @@ ssize_t process_packet(int conn, char *buffer, size_t n) {
     ssize_t bytes_processed = parse_request(buffer, n, &request); // * returns bytes_processed = 0, if no complete packet, so process_packet returns 0
 
     if (bytes_processed > 0) {
-        send_reply(conn, &request);
+        send_reply(conn, &request, 0, NULL, 0);
 
         // Check the "Connection" header in the request to determine if the
         // connection should be kept alive or closed.
@@ -271,9 +278,26 @@ int get_self_id(int argument_in_count, char* arguments_in[]) {
     return self_id;
 }
 
+// Prueft, ob key_id im zyklischen Intervall (pred_id, curr_id] liegt.
+// Ringgroesse ist 2^32 (0 .. UINT32_MAX).
+bool is_responsible(uint32_t pred_id, uint32_t curr_id, uint32_t key_id) {
+    // Sonderfall: pred und curr sind identisch -> eine Node deckt den ganzen Ring ab
+    if (pred_id == curr_id) {
+        return true;
+    }
+
+    uint32_t dist_key  = key_id  - pred_id; // Abstand von pred_id zu key_id (im Uhrzeigersinn)
+    uint32_t dist_curr = curr_id - pred_id; // Abstand von pred_id zu curr_id (im Uhrzeigersinn)
+
+    // dist_key == 0 waere pred_id selbst (nicht enthalten).
+    // dist_key <= dist_curr bedeutet: key_id liegt vor oder auf curr_id.
+    return (dist_key > 0U) && (dist_key <= dist_curr);
+}
+
+//printf "GET /aa HTTP/1.1\r\nHost: 127.0.0.1:2001\r\nConnection: close\r\n\r\n" | nc -u -w1 127.0.0.1 2001
 
 
-int handle_udp_connection(int server_udp_socket_file_descriptor) {
+int handle_udp_connection(int server_udp_socket_file_descriptor, int self_node_Id, int previous_node_id, char* previous_node_ip, char* previous_node_port) {
 
     char buffer_udp[BUFFER_CAPACITY];
     struct sockaddr_storage peer_address;
@@ -285,9 +309,32 @@ int handle_udp_connection(int server_udp_socket_file_descriptor) {
         exit(1);
     } else {
         // handle contents of packets
-        
-        char *reply = "OK";
-        sendto(server_udp_socket_file_descriptor, reply, strlen(reply), 0, (struct sockaddr *)&peer_address, peer_adress_length); // this works: we get reply "OK" when sending UDP via Netcat
+
+        struct request request = {
+        .method = NULL, .uri = NULL, .payload = NULL, .payload_length = -1};
+        ssize_t bytes_processed = parse_request(buffer_udp, sizeof(buffer_udp) - 1, &request); // * returns bytes_processed = 0, if no complete packet, so process_packet returns 0
+
+        // hash the uri -> (should always have uri for now)
+        uint16_t uri_hash = pseudo_hash(request.uri, strlen(request.uri));
+        printf("%i\n", uri_hash);
+
+        //check if belongs to curent node
+
+        bool curent_node_responsible = is_responsible(previous_node_id, self_node_Id, uri_hash);
+
+
+        if(curent_node_responsible) {
+            send_reply(server_udp_socket_file_descriptor, &request, 1, &peer_address, peer_adress_length); // if data is on current node
+        } else {
+
+            char reply[BUFFER_CAPACITY];
+            int resource_length = 0;
+            snprintf(reply, sizeof(reply), "HTTP/1.1 303 See Other\r\nLocation: http://%s:%s\r\nContent-Length: %i\r\n\r\n", previous_node_ip, previous_node_port, resource_length);
+
+            if(sendto(server_udp_socket_file_descriptor, reply, strlen(reply), 0, (struct sockaddr *)&peer_address, peer_adress_length) == -1) {
+                perror("SENDCONNECTIONLESS");
+            }
+        }
     }
 }
 
@@ -309,6 +356,9 @@ int main(int argument_in_count, char* arguments_in[]) { // port_in[0] -> program
     char *successor_node_id = get_environment_variable("SUCC_ID");
     char *successor_node_port = get_environment_variable("SUCC_PORT");
     char *successor_node_ip =  get_environment_variable("SUCC_IP");
+
+    int previous_node_id_int = safe_strtoul(previous_node_id, NULL, 0, "");
+    printf("previous node id :%s\n", previous_node_id);
 
     int self_node_Id = get_self_id(argument_in_count, arguments_in);
     // * -------------------------------------------------------
@@ -394,9 +444,11 @@ int main(int argument_in_count, char* arguments_in[]) { // port_in[0] -> program
 
                     // we are here, if something arrived at udp-port
                     // udp arrives as one packet, so no need fo continous / buffer ?
-                    handle_udp_connection(server_udp_socket_file_descriptor);
 
-                    printf("test");
+                    //convert previous_node_id to int
+
+
+                    handle_udp_connection(server_udp_socket_file_descriptor, self_node_Id, previous_node_id_int, previous_node_ip, previous_node_port);
 
             } else {                                                                            // * if other socket (so conversation socket)
                 
