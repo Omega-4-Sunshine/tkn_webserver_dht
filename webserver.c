@@ -138,7 +138,7 @@ void send_reply(int conn, struct request *request) {
 ssize_t process_packet(int conn, char *buffer, size_t n) {
     struct request request = {
         .method = NULL, .uri = NULL, .payload = NULL, .payload_length = -1};
-    ssize_t bytes_processed = parse_request(buffer, n, &request);
+    ssize_t bytes_processed = parse_request(buffer, n, &request); // * returns bytes_processed = 0, if no complete packet, so process_packet returns 0
 
     if (bytes_processed > 0) {
         send_reply(conn, &request);
@@ -243,19 +243,75 @@ int handle_connection(struct connection_state *state) {
 }
 // TODO ------------------------------------------
 
+// @brief returns value of environent variable based on name of variable, checks for error / non-existance 
+// @param name 
+// @return value of environment variable 
+char *get_environment_variable(char * name) {
+    char * variable = getenv(name);
+    if(variable == NULL) {
+        perror("GETENVIRONEMNTVARIABLE");
+        exit(1);
+    }
+    return variable;
+}
+
+// @brief checks argument_in[] for defined id, checks for invalid input arguments
+// @param argument_in_count 
+// @param arguments_in 
+// @return self_id of server (set to 0, if no id defined)
+int get_self_id(int argument_in_count, char* arguments_in[]) {
+    if(argument_in_count != 3 && argument_in_count != 4) {perror("WRONG_ARGUMENT_AMOUN"); exit(1);} // fail if wrong input argument count
+    int self_id;
+    if(argument_in_count == 4) {
+        self_id = safe_strtoul(arguments_in[3], NULL, 0, "");
+    } else {
+        self_id = 0;
+    }
+    printf("self_id: %i\n",self_id);
+    return self_id;
+}
 
 
 
+int handle_udp_connection(int server_udp_socket_file_descriptor) {
+
+    char buffer_udp[BUFFER_CAPACITY];
+    struct sockaddr_storage peer_address;
+    int peer_adress_length = sizeof(peer_address);
+
+    int received_udp_packet_size = recvfrom(server_udp_socket_file_descriptor, buffer_udp, sizeof(buffer_udp) - 1, 0, (struct sockaddr *)&peer_address, &peer_adress_length); // TODO : what does this casting do?
+    if(received_udp_packet_size < 0) {
+        perror("UDPRECEIVE");
+        exit(1);
+    } else {
+        // handle contents of packets
+        
+        char *reply = "OK";
+        sendto(server_udp_socket_file_descriptor, reply, strlen(reply), 0, (struct sockaddr *)&peer_address, peer_adress_length); // this works: we get reply "OK" when sending UDP via Netcat
+    }
+}
 
 
+// Cmake --build build       
+// PRED_ID=49152 PRED_IP=127.0.0.1 PRED_PORT=2002 SUCC_ID=49152 SUCC_IP=127.0.0.1 SUCC_PORT=2002 ./build/webserver 127.0.0.1 2001 16384
 
-
-int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_in[1] -> IP, port[2] -> port // ! MAIN
-
+int main(int argument_in_count, char* arguments_in[]) { // port_in[0] -> program name, port_in[1] -> IP, port[2] -> port // ! MAIN ------------------------------------------------------------------------------------------
 
 
     // basic TCP flow: getaddrinf() -> socket() -> set_socket_options -> bind() -> listen() -> poll()-Schleife für: accept() -> recv()/send() -> close()
-    if(argc != 3) {perror("WRONG_ARGUMENT_AMOUN"); exit(1);} // fail if wrong input argument count
+
+
+    // * get environment variable values + self id -------------
+    char *previous_node_id = get_environment_variable("PRED_ID");
+    char *previous_node_port = get_environment_variable("PRED_PORT");
+    char *previous_node_ip =  get_environment_variable("PRED_IP");
+
+    char *successor_node_id = get_environment_variable("SUCC_ID");
+    char *successor_node_port = get_environment_variable("SUCC_PORT");
+    char *successor_node_ip =  get_environment_variable("SUCC_IP");
+
+    int self_node_Id = get_self_id(argument_in_count, arguments_in);
+    // * -------------------------------------------------------
 
     struct addrinfo *address_info;
 
@@ -304,7 +360,7 @@ int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_i
         {.fd = server_udp_socket_file_descriptor, .events = POLLIN}     // UDP
     };
 
-    struct connection_state connection_state = {0};
+    struct connection_state tcp_connection_state = {0};
 
     while(1) {
 
@@ -327,7 +383,7 @@ int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_i
                 }
                 
                 // set up the connection -> change values in sockets[]
-                connection_setup(&connection_state, conversation_socket_file_descriptor);
+                connection_setup(&tcp_connection_state, conversation_socket_file_descriptor);
 
                 sockets[0].events = 0;
                 sockets[1].fd = conversation_socket_file_descriptor;
@@ -335,7 +391,13 @@ int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_i
 
 
             } else if (curent_socket_file_descriptor == server_udp_socket_file_descriptor) {    // * if curent socket is udp server socket (no connection)
+
+                    // we are here, if something arrived at udp-port
+                    // udp arrives as one packet, so no need fo continous / buffer ?
+                    handle_udp_connection(server_udp_socket_file_descriptor);
+
                     printf("test");
+
             } else {                                                                            // * if other socket (so conversation socket)
                 
                 // handle the curent request
@@ -343,7 +405,7 @@ int main(int argc, char* arguments_in[]) { // port_in[0] -> program name, port_i
 
                 //state.sock == curent_socket_file_descritor should be true, as one currently ongoing conversation
 
-                int connection_terminated = handle_connection(&connection_state);
+                int connection_terminated = handle_connection(&tcp_connection_state);
 
                 if(connection_terminated == 0) {
                     sockets[0].events = POLLIN;
